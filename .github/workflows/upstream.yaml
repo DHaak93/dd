@@ -78,6 +78,13 @@ jobs:
           count=$(git rev-list --count $limit "$range")
           echo "new=$count" >> "$GITHUB_OUTPUT"
 
+          # Keep the issue body well under GitHub's 65,536-character limit.
+          if [ "$count" -gt 100 ]; then
+            limit="-n 100"
+            nl=$'\n'
+            note="${note:+$note$nl$nl}> Only the latest 100 of $count commits are listed; see the compare link for the rest."
+          fi
+
           upstream_version=$(git show "$head:dd/config.yaml" 2>/dev/null \
             | sed -n 's/^version:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p')
           our_version=$(sed -n 's/^version:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' dd/config.yaml)
@@ -93,9 +100,12 @@ jobs:
             echo "| Date | Commit | Message | Files |"
             echo "|---|---|---|---|"
             git log --reverse $limit --format='%H%x09%as%x09%s' "$range" | while IFS=$'\t' read -r sha date subject; do
-              files=$(git show --name-only --format= "$sha" | grep -c . || true)
+              # Against the first parent, so merge commits show their files too.
+              files=$(git diff --name-only "${sha}^1" "$sha" 2>/dev/null | grep -c . || true)
+              # In a code span, so "#12" and "@name" don't link to this fork or ping anyone.
+              subject=${subject//\`/\'}
               subject=${subject//|/\\|}
-              echo "| $date | [\`${sha:0:7}\`](https://github.com/${UPSTREAM_REPO}/commit/$sha) | $subject | $files |"
+              echo "| $date | [\`${sha:0:7}\`](https://github.com/${UPSTREAM_REPO}/commit/$sha) | \`$subject\` | ${files:-0} |"
             done
             echo
             echo "**To clear this:** port what's useful (bump \`dd/config.yaml\` and add a CHANGELOG entry), then set \`.github/upstream-reviewed\` to \`$head\` on master. That push closes this issue."
