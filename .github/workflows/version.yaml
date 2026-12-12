@@ -1,0 +1,65 @@
+name: Version bump
+
+# The Release workflow only builds a new image when the version in
+# dd/config.yaml changes, and Home Assistant only offers an update then.
+# So a PR that changes what goes into the image (Go code, modules, the
+# Dockerfile, rootfs) must bump that version and add a CHANGELOG entry,
+# or the change would sit on master unreleased. Dependabot PRs for Go
+# modules or images fail here until the bump is added; that's the flag.
+
+on:
+  pull_request:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Version bumped for image changes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          version_of() {
+            git show "$1:dd/config.yaml" \
+              | sed -n 's/^version:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p'
+          }
+
+          base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          image_files=$(git diff --name-only "$base" "$HEAD_SHA" \
+            | grep -E '^(go\.mod|go\.sum|dd/Dockerfile|dd/rootfs/.*|.*\.go)$' \
+            | grep -v '_test\.go$' || true)
+
+          if [ -z "$image_files" ]; then
+            echo "No image changes; no version bump needed."
+            exit 0
+          fi
+
+          echo "Changes that go into the add-on image:"
+          echo "$image_files" | sed 's/^/  /'
+
+          old=$(version_of "$base")
+          new=$(version_of "$HEAD_SHA")
+          echo "Version: $old -> $new"
+
+          if [ "$old" = "$new" ]; then
+            echo "::error file=dd/config.yaml::These changes go into the add-on image but dd/config.yaml is still version $old. Bump it (e.g. the -dhN suffix) and add a dd/CHANGELOG.md entry, or nothing will be released."
+            exit 1
+          fi
+
+          if ! git show "$HEAD_SHA:dd/CHANGELOG.md" | grep -qF "[$new]"; then
+            echo "::error file=dd/CHANGELOG.md::No CHANGELOG entry for $new. Add a '## [$new]' section."
+            exit 1
+          fi
+
+          echo "OK: version bumped to $new with a CHANGELOG entry."

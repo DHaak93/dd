@@ -1,8 +1,3 @@
-# Base image. Supervisor 2026.04+ no longer passes BUILD_FROM (build.yaml is
-# deprecated), so give it a default: the multi-arch Home Assistant base image,
-# same Alpine release as before.
-ARG BUILD_FROM=ghcr.io/home-assistant/base:3.22
-
 # Build the Go binaries from this fork's source. Home Assistant builds the
 # add-on locally with only the dd/ folder as build context, so the source is
 # cloned here (see README "Building" for a prebuilt-image alternative).
@@ -21,7 +16,10 @@ RUN go build -trimpath -o /out/register ./bin/register \
  && go build -trimpath -o /out/action ./bin/action \
  && go build -trimpath -o /out/haus ./bin/haus
 
-FROM ${BUILD_FROM}
+# Runtime: the multi-arch Home Assistant base image. Named in full here, not
+# through a BUILD_FROM argument, so Dependabot can see and update it
+# (Supervisor 2026.04+ no longer passes BUILD_FROM anyway).
+FROM ghcr.io/home-assistant/base:3.22
 
 LABEL \
   org.opencontainers.image.title="Home Assistant Add-on: SmartDoor MQTT Bridge" \
