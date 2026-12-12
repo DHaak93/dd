@@ -4,6 +4,20 @@ All notable changes to this add-on will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.3.5-dh11] - DHaak93 fork
+
+No change to how the bridge behaves.
+
+### Changed
+- The add-on image now names its Home Assistant base image
+  (`ghcr.io/home-assistant/base:3.22`) directly instead of through a
+  `BUILD_FROM` argument, so Dependabot can offer base image updates.
+- Weekly Dependabot PRs for GitHub Actions, Go modules and the Dockerfile's
+  images. A new "Version bump" check fails any PR that changes the image
+  without bumping this version and adding a CHANGELOG entry.
+- A weekly "Upstream watch" opens an issue when the original project
+  (gravypower/dd) has commits not yet reviewed here.
+
 ## [0.3.5-dh10] - DHaak93 fork
 
 From testing 0.3.5-dh9 on the front door.

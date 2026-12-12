@@ -1,7 +1,43 @@
 version: 2
+
+# Weekly update PRs. A PR that changes what goes into the add-on image
+# (Go modules, the Dockerfile's base or Go image) must also bump the version
+# in dd/config.yaml, or the "Version bump" check fails and nothing is
+# released. GitHub Actions updates need no bump.
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: weekly
+      day: monday
       time: "06:00"
+      timezone: "Australia/Sydney"
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci"
+
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: "Australia/Sydney"
+    groups:
+      go-modules:
+        patterns: ["*"]
+    commit-message:
+      prefix: "deps"
+
+  # dd/Dockerfile: the golang build image and the Home Assistant base image.
+  - package-ecosystem: "docker"
+    directory: "/dd"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: "Australia/Sydney"
+    commit-message:
+      prefix: "image"

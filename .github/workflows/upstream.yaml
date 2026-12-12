@@ -1,0 +1,142 @@
+name: Upstream watch
+
+# Flags new commits in the original project (gravypower/dd) so fixes there
+# aren't missed. This fork ports upstream changes by hand rather than merging
+# them, so "behind upstream" on GitHub isn't a useful signal on its own.
+#
+# .github/upstream-reviewed holds the last upstream commit already reviewed
+# (ported or deliberately skipped). When upstream has commits after it, this
+# opens (or refreshes) one issue labelled "upstream" listing them. After
+# porting or skipping them, set the file to the upstream commit you reviewed
+# up to; the push that changes it closes the issue.
+
+on:
+  schedule:
+    # Mondays 06:30 Sydney time (Sunday 19:30 UTC during AEDT).
+    - cron: "30 19 * * 0"
+  push:
+    branches:
+      - master
+    paths:
+      - .github/upstream-reviewed
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: gravypower/dd
+  UPSTREAM_BRANCH: master
+  LABEL: upstream
+
+jobs:
+  check:
+    name: Check for new upstream commits
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch upstream
+        run: |
+          git fetch --quiet --no-tags \
+            "https://github.com/${UPSTREAM_REPO}.git" \
+            "+refs/heads/${UPSTREAM_BRANCH}:refs/remotes/upstream/${UPSTREAM_BRANCH}"
+
+      - name: Compare with the last reviewed commit
+        id: compare
+        run: |
+          reviewed=$(tr -d '[:space:]' < .github/upstream-reviewed)
+          head=$(git rev-parse "upstream/${UPSTREAM_BRANCH}")
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "Last reviewed: $reviewed"
+          echo "Upstream head: $head"
+
+          if [ "$reviewed" = "$head" ]; then
+            echo "new=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git merge-base --is-ancestor "$reviewed" "$head" 2>/dev/null; then
+            range="$reviewed..$head"
+            limit=""
+            note=""
+          else
+            # Upstream history was rewritten, or the file holds a bad id.
+            range="$head"
+            limit="-n 20"
+            note="> The reviewed commit \`$reviewed\` isn't in upstream's history (rewritten, or a typo in \`.github/upstream-reviewed\`). Showing the latest 20 commits."
+          fi
+
+          count=$(git rev-list --count $limit "$range")
+          echo "new=$count" >> "$GITHUB_OUTPUT"
+
+          # Keep the issue body well under GitHub's 65,536-character limit.
+          if [ "$count" -gt 100 ]; then
+            limit="-n 100"
+            nl=$'\n'
+            note="${note:+$note$nl$nl}> Only the latest 100 of $count commits are listed; see the compare link for the rest."
+          fi
+
+          upstream_version=$(git show "$head:dd/config.yaml" 2>/dev/null \
+            | sed -n 's/^version:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p')
+          our_version=$(sed -n 's/^version:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' dd/config.yaml)
+
+          {
+            echo "Upstream [\`${UPSTREAM_REPO}\`](https://github.com/${UPSTREAM_REPO}) has **$count** commit(s) since the last one reviewed here."
+            echo
+            echo "- Upstream add-on version: \`${upstream_version:-unknown}\`"
+            echo "- This fork's add-on version: \`${our_version:-unknown}\`"
+            echo "- Compare: https://github.com/${UPSTREAM_REPO}/compare/${reviewed}...${head}"
+            echo
+            [ -n "$note" ] && { echo "$note"; echo; }
+            echo "| Date | Commit | Message | Files |"
+            echo "|---|---|---|---|"
+            git log --reverse $limit --format='%H%x09%as%x09%s' "$range" | while IFS=$'\t' read -r sha date subject; do
+              # Against the first parent, so merge commits show their files too.
+              files=$(git diff --name-only "${sha}^1" "$sha" 2>/dev/null | grep -c . || true)
+              # In a code span, so "#12" and "@name" don't link to this fork or ping anyone.
+              subject=${subject//\`/\'}
+              subject=${subject//|/\\|}
+              echo "| $date | [\`${sha:0:7}\`](https://github.com/${UPSTREAM_REPO}/commit/$sha) | \`$subject\` | ${files:-0} |"
+            done
+            echo
+            echo "**To clear this:** port what's useful (bump \`dd/config.yaml\` and add a CHANGELOG entry), then set \`.github/upstream-reviewed\` to \`$head\` on master. That push closes this issue."
+          } > body.md
+          cat body.md
+
+      - name: Open or refresh the issue
+        if: steps.compare.outputs.new != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.compare.outputs.head }}
+          COUNT: ${{ steps.compare.outputs.new }}
+        run: |
+          gh label create "$LABEL" --color 5319e7 \
+            --description "New commits in the original project to review" 2>/dev/null || true
+          title="Upstream has $COUNT new commit(s) to review (up to ${HEAD_SHA:0:7})"
+          issue=$(gh issue list --label "$LABEL" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$issue" ]; then
+            gh issue edit "$issue" --title "$title" --body-file body.md
+            echo "Refreshed issue #$issue"
+          else
+            gh issue create --title "$title" --label "$LABEL" --body-file body.md
+          fi
+
+      - name: Close the issue when up to date
+        if: steps.compare.outputs.new == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.compare.outputs.head }}
+        run: |
+          for issue in $(gh issue list --label "$LABEL" --state open --json number --jq '.[].number'); do
+            gh issue close "$issue" --reason completed \
+              --comment "Up to date: upstream commits up to \`${HEAD_SHA:0:7}\` have been reviewed."
+          done
