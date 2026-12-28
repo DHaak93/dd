@@ -50,9 +50,22 @@ const (
 // caller forever (requests are made while holding the request mutex).
 const HTTPTimeout = 30 * time.Second
 
+// rpcTimeout is how long to wait for the reply to an RPC. A variable for tests.
+var rpcTimeout = 20 * time.Second
+
+// MaxRPCTimeouts is how many RPCs in a row may time out before the session is
+// considered dead. See ErrSessionDead.
+const MaxRPCTimeouts = 2
+
 var (
 	ErrTimeout = errors.New("RPC call timeout")
-	logger     = logrus.New()
+	// ErrSessionDead is returned by Messages when the hub still accepts our
+	// requests but has stopped answering RPCs. This happens when the hub reboots
+	// and we connect before it is fully up: that session polls without error but
+	// never answers anything until it expires 12 hours later. Only a new Connect
+	// helps.
+	ErrSessionDead = errors.New("hub is not answering RPCs on this session")
+	logger         = logrus.New()
 )
 
 // secretFieldRe matches JSON string fields that hold credentials or session
@@ -395,6 +408,11 @@ func (dc *Conn) Connect(cred Credential) error {
 	dc.sessionSecret = []byte(gresp.SessionSecret)
 	dc.nextAccess = crd.UserAccess.NextAccess
 
+	dc.healthMutex.Lock()
+	dc.sessionGen++
+	dc.rpcTimeouts = 0
+	dc.healthMutex.Unlock()
+
 	// The session secret is deliberately not logged.
 	logger.WithFields(logrus.Fields{
 		"sessionID": dc.sessionID,
@@ -420,8 +438,42 @@ func (dc *Conn) internalMessages() error {
 	return err
 }
 
-// Messages gets any pending status messages from the server.
+// session returns the number of the current session.
+func (dc *Conn) session() int {
+	dc.healthMutex.Lock()
+	defer dc.healthMutex.Unlock()
+	return dc.sessionGen
+}
+
+// noteRPC records whether an RPC sent in session gen was answered. Results from
+// an earlier session say nothing about the current one and are ignored.
+func (dc *Conn) noteRPC(gen int, answered bool) {
+	dc.healthMutex.Lock()
+	defer dc.healthMutex.Unlock()
+	if gen != dc.sessionGen {
+		return
+	}
+	if answered {
+		dc.rpcTimeouts = 0
+	} else {
+		dc.rpcTimeouts++
+	}
+}
+
+// sessionDead reports whether the hub has stopped answering RPCs.
+func (dc *Conn) sessionDead() bool {
+	dc.healthMutex.Lock()
+	defer dc.healthMutex.Unlock()
+	return dc.rpcTimeouts >= MaxRPCTimeouts
+}
+
+// Messages gets any pending status messages from the server. It returns
+// ErrSessionDead if the session needs to be replaced by calling Connect again.
 func (dc *Conn) Messages() ([]*Message, error) {
+	if dc.sessionDead() {
+		return nil, ErrSessionDead
+	}
+
 	dc.pendingMutex.Lock()
 	empty := len(dc.pendingMessages) == 0
 	dc.pendingMutex.Unlock()
@@ -461,6 +513,7 @@ func (dc *Conn) RPC(rpc RPC) error {
 
 	ch := make(chan *Message, 1) // must have a buffer
 	var pid string
+	var gen int
 	// Whatever happens, never leave our channel registered.
 	defer func() {
 		if pid != "" {
@@ -479,6 +532,8 @@ func (dc *Conn) RPC(rpc RPC) error {
 		if err != nil {
 			return nil, err
 		}
+
+		gen = dc.session() // can't change while we hold the request lock
 
 		// Register for the reply before sending: once the request lock is released,
 		// another goroutine's poll may receive our response, and it would be dropped
@@ -504,9 +559,13 @@ func (dc *Conn) RPC(rpc RPC) error {
 	} else {
 		responseBytes, err = dc.waitForPid(pid, ch)
 		if err != nil {
+			if errors.Is(err, ErrTimeout) {
+				dc.noteRPC(gen, false)
+			}
 			return err
 		}
 	}
+	dc.noteRPC(gen, true)
 
 	// Unmarshal to see if we got a code != 0
 	var output struct {
@@ -541,7 +600,7 @@ func (dc *Conn) waitForPid(pid string, ch chan *Message) ([]byte, error) {
 	var calls int
 	ticks := 1
 
-	timeout := time.NewTimer(time.Second * 20)
+	timeout := time.NewTimer(rpcTimeout)
 	tick := time.NewTicker(time.Millisecond * 350)
 	defer timeout.Stop()
 	defer tick.Stop()

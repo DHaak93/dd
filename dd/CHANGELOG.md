@@ -4,6 +4,21 @@ All notable changes to this add-on will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.3.5-dh12] - DHaak93 fork
+
+### Fixed
+- Doors no longer stop responding to Home Assistant for up to 12 hours after
+  the hub reboots. The bridge could reconnect while the hub was still starting
+  up; the hub accepted that session but never answered on it, so every command
+  and status check failed with "RPC call timeout" until the session expired,
+  while the doors still showed as available. Now:
+  - after a reconnect, the bridge waits for the hub to report the doors before
+    showing them as available, and connects again if it doesn't;
+  - if the hub stops answering at any other time, the bridge starts a new
+    session after two unanswered requests in a row.
+- A command that fails is still not repeated later, so a door never moves
+  unexpectedly after a reconnect.
+
 ## [0.3.5-dh11] - DHaak93 fork
 
 No change to how the bridge behaves.

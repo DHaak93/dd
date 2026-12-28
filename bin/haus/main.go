@@ -660,38 +660,35 @@ func handleStatusUpdates(ctx context.Context, conn *dd.Conn, cred dd.Credential,
 		}
 		logger.WithError(err).Error("Error reading messages - connection may be lost; reconnecting")
 
-		delay := reconnectMinDelay
+		// Being connected isn't enough: a hub that is still starting up accepts
+		// the connection but never answers on it. Only count as reconnected once
+		// it has told us the state of the doors.
+		var status *ddapi.DoorStatus
 		markedOffline := false
-		for {
-			err := conn.Connect(cred)
-			if err == nil {
-				break
-			}
-			logger.WithError(err).WithField("retryIn", delay).Warn("Reconnect to dd failed")
-			if !markedOffline {
-				// Tell Home Assistant the doors are unavailable while we can't reach them.
-				triggerAll("go_offline")
-				markedOffline = true
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(delay):
-			}
-			if delay *= 2; delay > reconnectMaxDelay {
-				delay = reconnectMaxDelay
-			}
+		ok := helper.Reconnect(ctx, reconnectMinDelay, reconnectMaxDelay,
+			func() error {
+				if err := conn.Connect(cred); err != nil {
+					return err
+				}
+				var err error
+				status, err = ddapi.SafeFetchStatus(conn)
+				return err
+			},
+			func(err error, retryIn time.Duration) {
+				logger.WithError(err).WithField("retryIn", retryIn).Warn("Reconnect to dd failed")
+				if !markedOffline {
+					// Tell Home Assistant the doors are unavailable while we can't reach them.
+					triggerAll("go_offline")
+					markedOffline = true
+				}
+			})
+		if !ok {
+			return // shutting down
 		}
 		logger.Info("Reconnected to dd")
 		if markedOffline {
 			triggerAll("go_online")
 		}
-
-		// Resynchronise door state straight away.
-		if status, err := ddapi.SafeFetchStatus(conn); err != nil {
-			logger.WithError(err).Error("Failed to fetch status after reconnect")
-		} else {
-			sendStatus(ctx, statusCh, status)
-		}
+		sendStatus(ctx, statusCh, status)
 	}
 }
