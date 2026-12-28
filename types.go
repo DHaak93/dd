@@ -40,6 +40,10 @@ type Conn struct {
 	genericRequestMutex sync.Mutex
 	unresolvedMutex     sync.Mutex
 	unresolvedRPC       map[string]chan *Message
+
+	healthMutex sync.Mutex // guards sessionGen and rpcTimeouts
+	sessionGen  int        // incremented by every successful Connect
+	rpcTimeouts int        // consecutive RPC timeouts in this session
 }
 
 // Credential holds login/connect credentials.
